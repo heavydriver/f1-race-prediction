@@ -26,6 +26,13 @@ DATA_PATH = PROJECT_ROOT / "data" / "driver_race_features.csv"
 FIGURES_DIR = PROJECT_ROOT / "figures"
 
 TARGET = "finish_position"
+PIT_LANE = 99
+
+ALL_METRICS = [
+    "mae", "spearman", "accuracy",
+    "top10_recall", "top10_accuracy", "top10_spearman",
+    "podium_recall", "podium_accuracy", "podium_spearman",
+]
 
 # ----------------------------------------------------------------------------
 # Plot theme (light background, Formula 1 reds)
@@ -96,6 +103,22 @@ def to_race_ranks(df, score_col, tiebreak_col="grid"):
     return ranks.reindex(df.index).astype(int)
 
 
+def rank_predictions(split_df, raw_pred):
+    """Attach continuous predictions and rank them 1..N within each race."""
+    out = split_df.copy()
+    out["pred_score"] = raw_pred
+    out["pred_position"] = to_race_ranks(out, "pred_score")
+    return out
+
+
+def predict_baseline(data, pit_lane=PIT_LANE):
+    """Grid-order baseline: finish where you start, pit-lane starts placed last."""
+    out = data.copy()
+    out["start_pos"] = out["grid"].where(out["grid"] != 0, pit_lane)
+    out["pred_position"] = to_race_ranks(out, "start_pos")
+    return out
+
+
 # ----------------------------------------------------------------------------
 # Metrics (computed per race, then averaged over races)
 # ----------------------------------------------------------------------------
@@ -133,6 +156,62 @@ def evaluate(df, pred_col, target_col=TARGET):
     """Average of the per-race metrics -> dict."""
     races = per_race_metrics(df, pred_col, target_col)
     return races[["accuracy", "mae", "podium_recall", "spearman"]].mean().to_dict()
+
+
+def per_race_subset_metrics(df_pred, pred_col, k, prefix, target_col=TARGET):
+    """Per-race recall, exact accuracy, and Spearman over the actual top-k finishers."""
+    rows = []
+    for race_id, race in df_pred.groupby("raceId"):
+        actual = race[target_col].to_numpy()
+        pred = race[pred_col].to_numpy()
+        actual_top = actual <= k
+        pred_top = pred <= k
+        rows.append({
+            "raceId": race_id,
+            "year": race["year"].iloc[0],
+            "round": race["round"].iloc[0],
+            "race_name": race["race_name"].iloc[0],
+            f"{prefix}_recall": float(np.sum(actual_top & pred_top) / k),
+            f"{prefix}_accuracy": float(np.mean(pred[actual_top] == actual[actual_top])),
+            f"{prefix}_spearman": float(spearmanr(actual[actual_top], pred[actual_top]).statistic),
+        })
+    return pd.DataFrame(rows).sort_values(["year", "round"]).reset_index(drop=True)
+
+
+def subset_metrics(df_pred, pred_col, k, prefix, target_col=TARGET):
+    """Average of per-race top-k recall, accuracy, and Spearman -> dict."""
+    races = per_race_subset_metrics(df_pred, pred_col, k, prefix, target_col)
+    cols = [f"{prefix}_recall", f"{prefix}_accuracy", f"{prefix}_spearman"]
+    return races[cols].mean().to_dict()
+
+
+def evaluate_all(df_pred, pred_col, target_col=TARGET):
+    """Full-grid, Top-10, and Top-3 (podium) metrics averaged across races -> dict."""
+    base = evaluate(df_pred, pred_col, target_col)
+    t10 = subset_metrics(df_pred, pred_col, 10, "top10", target_col)
+    pod = subset_metrics(df_pred, pred_col, 3, "podium", target_col)
+    assert np.isclose(base["podium_recall"], pod["podium_recall"])
+    return {
+        "mae": base["mae"],
+        "spearman": base["spearman"],
+        "accuracy": base["accuracy"],
+        **t10,
+        **pod,
+    }
+
+
+def per_race_all_metrics(df_pred, pred_col, target_col=TARGET):
+    """One row of all 9 metrics (full-grid, Top-10, podium) per race."""
+    base = per_race_metrics(df_pred, pred_col, target_col)
+    t10 = per_race_subset_metrics(df_pred, pred_col, 10, "top10", target_col)
+    pod = per_race_subset_metrics(df_pred, pred_col, 3, "podium", target_col)
+    merged = (
+        base.drop(columns=["podium_recall"])
+        .merge(t10[["raceId", "top10_recall", "top10_accuracy", "top10_spearman"]], on="raceId")
+        .merge(pod[["raceId", "podium_recall", "podium_accuracy", "podium_spearman"]], on="raceId")
+    )
+    cols = ["raceId", "year", "round", "race_name", *ALL_METRICS]
+    return merged[cols].sort_values(["year", "round"]).reset_index(drop=True)
 
 
 def summarize_seeds(results_list):
