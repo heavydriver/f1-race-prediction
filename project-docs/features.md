@@ -57,6 +57,11 @@ Open-Meteo historical hourly values at the circuit (`lat`/`lng`) for the UTC hou
 - `humidity` — 2 m relative humidity (%)
 - `rain` — `1` if that hour had rain (`rain` mm > 0), else `0`. Lights-out wet/dry, not rainfall over the whole race.
 
+## Targets
+
+- `finish_position` — classified finishing position (prediction target)
+- `dnf` — `1` if the driver did not finish, else `0`
+
 ## Missing values
 
 Empty is not the same as `0`.
@@ -65,9 +70,62 @@ Empty is not the same as `0`.
 - **Empty on purpose:** means and rates with no sample yet (`avg_finish_l3`, `season_dnf_rate`, `constructor_avg_finish_l3` at round 1; `circuit_avg_finish` / `circuit_dnf_rate` on a first visit; quali columns if there is no time). Do not fill those with `0` — that looks like a win or a perfect quali.
 - **Career fallbacks:** `career_avg_finish` and `career_dnf_rate` are filled whenever the driver has raced before, including at round 1. True rookies stay empty.
 
-When training:
+## Model features (50)
 
-1. Split years first (train 2014–2023, val 2024, test 2025).
-2. Random Forest: `SimpleImputer(strategy="median")` fit on **train only**, then transform val/test. Trees do not need scaling.
-3. XGBoost: can keep NaNs (`missing=np.nan`); it learns a default branch.
-4. Optional: add a missing indicator for quali (`quali_position.isna()`) so the model can treat “did not set a time” as its own signal.
+The models do not use the CSV columns directly. `build_engineered_features` in `notebooks/f1_utils.py` turns them into 50 numeric features: 37 base features plus 13 within-race relative features.
+
+### Transformations
+
+1. **Pit-lane grid fix** — `grid = 0` (pit-lane start) becomes `race_size + 1` in `grid_clean`; `is_pit_lane` flags it.
+2. **Pass-through** — 27 raw columns cast to float, no scaling.
+3. **One-hot** — `circuit_type` → `circuit_type_Permanent`, `circuit_type_Street`, `circuit_type_Hybrid`.
+4. **Leak-free smoothed target encoding** — `(sum + m * prior) / (count + m)`, prior = training-set mean of the target. Training rows use only strictly earlier training races (expanding window). Val/test rows use the final training-period value; unseen groups get the prior.
+5. **Within-race relative features** — computed per `raceId` (percentile ranks, gaps to the race median, teammate and team-pace comparisons).
+
+**Not used:** identifiers (`driverId` / `constructorId` / `circuitId` only through target encodings), `year`, `date`, raw `grid`, `driver_champ_wins`, `constructor_champ_wins`, `career_wins`, `circuit_wins`, `circuit_alt`, `circuit_safety_car_avg`, `circuit_red_flag_rate`, `race_time_of_day`, `air_temp`, `wind_speed`, `humidity`.
+
+### Grid (2)
+
+1. `grid_clean` — grid position, pit lane = `race_size + 1`
+2. `is_pit_lane` — `1` for a pit-lane start
+
+### Raw pass-through (27)
+
+3–29. `round`, `quali_position`, `last_quali_session`, `quali_gap_to_pole_s`, `teammate_quali_gap_s`, `grid_minus_quali`, `driver_champ_pos`, `driver_champ_points`, `constructor_champ_pos`, `constructor_champ_points`, `constructor_avg_finish_l3`, `races_with_constructor`, `stint_races_with_constructor`, `career_races`, `career_podiums`, `career_avg_finish`, `career_dnf_rate`, `circuit_races`, `circuit_avg_finish`, `circuit_podiums`, `circuit_dnf_rate`, `avg_finish_l3`, `season_dnf_rate`, `driver_age_years`, `circuit_position_gain_avg`, `circuit_safety_car_rate`, `rain` (definitions above)
+
+### Circuit type (3)
+
+30. `circuit_type_Permanent`
+31. `circuit_type_Street`
+32. `circuit_type_Hybrid`
+
+### Target encodings (5)
+
+33. `driver_te_pos` — `driverId` → `finish_position`, m = 10
+34. `constructor_te_pos` — `constructorId` → `finish_position`, m = 10
+35. `circuit_te_pos` — `circuitId` → `finish_position`, m = 20
+36. `driver_te_dnf` — `driverId` → `dnf`, m = 15
+37. `constructor_te_dnf` — `constructorId` → `dnf`, m = 15
+
+### Within-race relative (13)
+
+38. `race_size` — number of starters in the race
+39. `grid_pct` — `(grid_clean - 1) / (race_size - 1)`; 0 = pole, 1 = last, > 1 = pit lane
+40. `quali_gap_vs_median` — `quali_gap_to_pole_s` minus the race median
+41. `quali_gap_rank_pct` — percentile rank of the quali gap in the race (no time = last)
+42. `constructor_best_quali_gap` — smaller quali gap of the team's cars
+43. `constructor_pace_rank` — team rank in the race by best quali gap (1 = fastest); teams with no time go behind, ordered by best grid slot
+44. `teammate_grid_diff` — `grid_clean` minus teammate's (negative = ahead; 0 with no teammate)
+45. `form_rank_in_race` — percentile rank of `avg_finish_l3`, falling back to `career_avg_finish`, then `grid_clean`
+46. `constructor_form_rank_in_race` — percentile rank of `constructor_avg_finish_l3` (missing = last)
+47. `driver_champ_rank_in_race` — percentile rank of `driver_champ_pos` (0 = missing = last)
+48. `cons_champ_rank_in_race` — percentile rank of `constructor_champ_pos` (0 = missing = last)
+49. `grid_vs_form` — `grid_clean - avg_finish_l3` (positive = starting behind recent form)
+50. `grid_vs_constructor_pace` — `grid_clean - (2 * constructor_pace_rank - 0.5)`, grid slot vs. the mean slot the team's pace implies (positive = out of position)
+
+## Training setup
+
+1. Split by year: train 2014–2023, val 2024, test 2025. Final models refit on 2014–2024 (target encodings included) and score 2025.
+2. Train on finishers only (`dnf == 0`); target is `finish_position`. Predictions are ranked 1..N within each race (ties broken by grid).
+3. Random Forest: `SimpleImputer(strategy="median", add_indicator=True)` fit on training rows only. 16 of the 50 features can be missing, so the forest sees 66 inputs (50 + 16 missing flags).
+4. XGBoost: keeps NaNs and learns a default branch. No imputation or scaling.
