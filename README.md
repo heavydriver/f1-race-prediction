@@ -24,7 +24,9 @@ Models are scored per race on exact-position accuracy, mean absolute error (MAE)
 
 ### Prerequisite
 
-Install `python` on your system. [Python Download](https://www.python.org/downloads)
+- Install `python` on your system. [Python Download](https://www.python.org/downloads)
+- Install VSCode on your system. [VSCode Download](https://code.visualstudio.com)
+- Install the Jupyter notebook extension pack in VSCode. [Jupyter](https://marketplace.visualstudio.com/items?itemName=ms-toolsai.jupyter)
 
 ### Execute the following commands in a terminal to set up the project
 
@@ -33,3 +35,18 @@ Install `python` on your system. [Python Download](https://www.python.org/downlo
 - `python -m venv .venv`
 - `.venv\Scripts\activate.bat` (for Windows) <br /> `source .venv/bin/activate` (for Mac/Linux)
 - `pip install -r requirements.txt`
+- `python main.py` - this will execute all the Jupyter notebooks and produce their outputs and figures
+
+If `python` does not work, replace it with `python3` in the above commands
+
+## Notebooks
+
+Use VSCode and the Jupyter extensions to open these files
+
+- `data-setup.ipynb` - builds our dataset with rows for every driver in every race from 2014 to 2025 with our required features and labels
+- `baseline.ipynb` - shows the results of the baseline
+- `method-01-varun.ipynb` - shows the results of the random forest model
+- `method-02-natiq.ipynb` - shows the results of the XGBoost model
+- `findings.ipynb` - compares all three methods and summarizes our findings
+- `experiments.ipynb` - contains some experiments we test our ideas
+- `f1_utils.py` - contains common helper methods
